@@ -453,6 +453,8 @@ public class AzureServiceBusQueue<T> : QueueBase<T, AzureServiceBusQueueOptions<
         throw new NotImplementedException();
     }
 
+    protected override string MessagingSystem => "servicebus";
+
     protected override async Task<string?> EnqueueImplAsync(T data, QueueEntryOptions options)
     {
         // The length is checked before Enqueuing handlers so an invalid value has no side effects; a missing group is only
