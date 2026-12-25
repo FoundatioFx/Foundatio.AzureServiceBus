@@ -311,9 +311,21 @@ public class AzureServiceBusMessageBusTests : MessageBusTestBase
     }
 
     [Fact]
-    public override Task PublishAsync_WithDelayedMessageAndDisposeBeforeDelivery_DiscardsMessageAsync()
+    public override async Task PublishAsync_WithDelayedMessageAndDisposeBeforeDelivery_DiscardsMessageAsync()
     {
-        return base.PublishAsync_WithDelayedMessageAndDisposeBeforeDelivery_DiscardsMessageAsync();
+        await base.PublishAsync_WithDelayedMessageAndDisposeBeforeDelivery_DiscardsMessageAsync();
+
+        // Service Bus keeps the scheduled message in the broker, so on the emulator's shared subscription it would be
+        // delivered to a later test.
+        if (!_isEmulator)
+            return;
+
+        using var messageBus = GetMessageBus();
+        var serviceBus = Assert.IsType<AzureServiceBusMessageBus>(messageBus);
+        await using var receiver = serviceBus.Client.CreateReceiver("test-messages", "test-subscription",
+            new ServiceBusReceiverOptions { ReceiveMode = ServiceBusReceiveMode.ReceiveAndDelete });
+        var scheduled = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5), TestCancellationToken);
+        Assert.Contains("ShouldBeDiscarded", scheduled?.Body.ToString());
     }
 
     [Fact]
