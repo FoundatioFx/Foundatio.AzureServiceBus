@@ -48,6 +48,8 @@ public class AzureServiceBusQueueEntry<T> : QueueEntry<T> where T : class
                 retry.ApplicationProperties.Remove(key);
         }
 
+        ServiceBusMessageHelper.SetDiagnosticId(retry.ApplicationProperties);
+
         retry.ApplicationProperties[AttemptsPropertyName] = Attempts;
         if (requiresDuplicateDetection)
             retry.MessageId = Guid.NewGuid().ToString("N");

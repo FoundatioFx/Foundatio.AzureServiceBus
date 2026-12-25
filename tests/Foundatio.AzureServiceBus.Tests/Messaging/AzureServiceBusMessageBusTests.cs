@@ -1,7 +1,7 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Azure.Messaging.ServiceBus;
@@ -503,64 +503,99 @@ public class AzureServiceBusMessageBusTests : MessageBusTestBase
     public async Task SubscribeAsync_WithDiagnosticIdOnly_ContinuesTraceAsync()
     {
         // Arrange
-        string? connectionString = Configuration.GetConnectionString("AzureServiceBusConnectionString");
-        if (String.IsNullOrEmpty(connectionString))
-            return;
+        var (traceParent, traceId, spanId) = CreateTraceParent();
 
+        // Act
+        var result = await SendRawAndHandleAsync(message => message.ApplicationProperties["Diagnostic-Id"] = traceParent);
+
+        // Assert
+        Assert.NotNull(result.Activity);
+        Assert.Equal(traceId, result.Activity.TraceId);
+        Assert.Equal(spanId, result.Activity.ParentSpanId);
+        Assert.True(result.Activity.HasRemoteParent);
+        Assert.Equal(traceParent, result.Properties["traceparent"]);
+        Assert.DoesNotContain(result.Properties.Keys, k => k.StartsWith("Diagnostic-", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task SubscribeAsync_WithDiagnosticIdAndTraceParent_ContinuesTraceParentAsync()
+    {
+        // Arrange
+        var (traceParent, traceId, spanId) = CreateTraceParent();
+        var (diagnosticId, _, _) = CreateTraceParent();
+
+        // Act
+        var result = await SendRawAndHandleAsync(message =>
+        {
+            message.ApplicationProperties["Diagnostic-Id"] = diagnosticId;
+            message.ApplicationProperties["TraceParent"] = traceParent;
+        });
+
+        // Assert
+        Assert.NotNull(result.Activity);
+        Assert.Equal(traceId, result.Activity.TraceId);
+        Assert.Equal(spanId, result.Activity.ParentSpanId);
+        Assert.Equal(traceParent, Assert.Single(result.Properties, p => String.Equals(p.Key, "traceparent", StringComparison.OrdinalIgnoreCase)).Value);
+        Assert.DoesNotContain(result.Properties.Keys, k => k.StartsWith("Diagnostic-", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task PublishAsync_WithActiveActivity_WritesDiagnosticIdMatchingTraceParentAsync()
+    {
+        // Arrange
+        Assert.SkipUnless(_isEmulator, "Reads the emulator's fixed subscription with a raw receiver.");
         using var messageBus = GetMessageBus();
-        Assert.NotNull(messageBus);
+        var serviceBus = Assert.IsType<AzureServiceBusMessageBus>(messageBus);
+        string id = Guid.NewGuid().ToString("N");
 
         try
         {
             using var collector = new ActivityCollector();
-            var (traceParent, traceId, spanId) = CreateTraceParent();
-            var handled = new TaskCompletionSource<HandledMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
-            await messageBus.SubscribeAsync<IMessage<SimpleMessageA>>(msg =>
-            {
-                handled.TrySetResult(new HandledMessage(msg.CorrelationId, new Dictionary<string, string>(msg.Properties), Activity.Current));
-            }, TestCancellationToken);
-            await Task.Delay(500, TestCancellationToken);
+            using var producer = collector.ProducerSource.StartActivity("Producer");
+            Assert.NotNull(producer);
+            await using var receiver = serviceBus.Client.CreateReceiver("test-messages", "test-subscription");
 
             // Act
-            await using var client = new ServiceBusClient(connectionString);
-            await using var sender = client.CreateSender("test-messages");
-            var message = new ServiceBusMessage(DefaultSerializer.Instance.SerializeToBytes(new SimpleMessageA { Data = "Hello" }))
-            {
-                ContentType = $"{typeof(SimpleMessageA).FullName}, {typeof(SimpleMessageA).Assembly.GetName().Name}"
-            };
-            message.ApplicationProperties["Diagnostic-Id"] = traceParent;
-            await sender.SendMessageAsync(message, TestCancellationToken);
-            var result = await handled.Task.WaitAsync(TimeSpan.FromSeconds(30), TestCancellationToken);
+            await serviceBus.PublishAsync(new SimpleMessageA { Data = "Hello" }, new MessageOptions { UniqueId = id }, TestCancellationToken);
 
             // Assert
-            Assert.NotNull(result.Activity);
-            Assert.Equal(traceId, result.Activity.TraceId);
-            Assert.Equal(spanId, result.Activity.ParentSpanId);
-            Assert.True(result.Activity.HasRemoteParent);
-            Assert.DoesNotContain(result.Properties.Keys, k => k.StartsWith("Diagnostic-", StringComparison.OrdinalIgnoreCase));
+            ServiceBusReceivedMessage? received = null;
+            while (received is null)
+            {
+                var message = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(10), TestCancellationToken);
+                Assert.NotNull(message);
+                await receiver.CompleteMessageAsync(message, TestCancellationToken);
+                if (String.Equals(message.MessageId, id, StringComparison.Ordinal))
+                    received = message;
+            }
+
+            string traceParent = Assert.IsType<string>(received.ApplicationProperties["traceparent"]);
+            AssertTraceParent(traceParent, producer.TraceId);
+            Assert.Equal(traceParent, received.ApplicationProperties["Diagnostic-Id"]);
         }
         finally
         {
-            await CleanupMessageBusAsync(messageBus);
+            await CleanupMessageBusAsync(serviceBus);
         }
     }
 
     [Fact]
-    public async Task PublishAsync_WithSdkActivitySourceEnabled_DoesNotDuplicateTraceParentAsync()
+    public async Task PublishAsync_WithSdkActivitySourceEnabled_KeepsFoundatioTraceParentAsync()
     {
         // Arrange
-        AppContext.TryGetSwitch("Azure.Experimental.EnableActivitySource", out bool originalSwitch);
-        AppContext.SetSwitch("Azure.Experimental.EnableActivitySource", true);
-
         using var messageBus = GetMessageBus();
-        if (messageBus is null)
-        {
-            AppContext.SetSwitch("Azure.Experimental.EnableActivitySource", originalSwitch);
-            return;
-        }
+        Assert.SkipWhen(messageBus is null, "Service Bus connection string is required.");
 
         try
         {
+            var sdkActivities = new ConcurrentQueue<Activity>();
+            using var sdkListener = new ActivityListener
+            {
+                ShouldListenTo = source => source.Name == "Azure.Messaging.ServiceBus.ServiceBusSender",
+                Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+                ActivityStopped = sdkActivities.Enqueue
+            };
+            ActivitySource.AddActivityListener(sdkListener);
             using var collector = new ActivityCollector();
             using var producer = collector.ProducerSource.StartActivity("Producer");
             Assert.NotNull(producer);
@@ -570,16 +605,51 @@ public class AzureServiceBusMessageBusTests : MessageBusTestBase
 
             // Assert
             var publish = await collector.WaitForStoppedAsync(a => a.OperationName == "Publish" && a.TraceId == producer.TraceId);
-            var traceParents = handled.Properties.Where(p => String.Equals(p.Key, "traceparent", StringComparison.OrdinalIgnoreCase)).ToList();
-            var traceParent = Assert.Single(traceParents);
+            Assert.Equal("azure.servicebus", publish.GetTagItem("messaging.system.name"));
+            var send = Assert.Single(sdkActivities, a => a.OperationName == "ServiceBusSender.Send" && a.TraceId == producer.TraceId);
+            Assert.Equal(publish.SpanId, send.ParentSpanId);
+            var traceParent = Assert.Single(handled.Properties, p => String.Equals(p.Key, "traceparent", StringComparison.OrdinalIgnoreCase));
             var context = AssertTraceParent(traceParent.Value, producer.TraceId);
             Assert.Equal(publish.SpanId, context.SpanId);
             Assert.DoesNotContain(handled.Properties.Keys, k => k.StartsWith("Diagnostic-", StringComparison.OrdinalIgnoreCase));
         }
         finally
         {
-            AppContext.SetSwitch("Azure.Experimental.EnableActivitySource", originalSwitch);
             await CleanupMessageBusAsync(messageBus);
+        }
+    }
+
+    private async Task<HandledMessage> SendRawAndHandleAsync(Action<ServiceBusMessage> configure)
+    {
+        using var messageBus = GetMessageBus();
+        Assert.SkipWhen(messageBus is null, "Service Bus connection string is required.");
+        var serviceBus = Assert.IsType<AzureServiceBusMessageBus>(messageBus);
+        string id = Guid.NewGuid().ToString("N");
+
+        try
+        {
+            using var collector = new ActivityCollector();
+            var handled = new TaskCompletionSource<HandledMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+            await serviceBus.SubscribeAsync<IMessage<SimpleMessageA>>(msg =>
+            {
+                if (String.Equals(msg.UniqueId, id, StringComparison.Ordinal))
+                    handled.TrySetResult(new HandledMessage(msg.CorrelationId, new Dictionary<string, string>(msg.Properties), Activity.Current));
+            }, TestCancellationToken);
+
+            await using var sender = serviceBus.Client.CreateSender("test-messages");
+            var message = new ServiceBusMessage(DefaultSerializer.Instance.SerializeToBytes(new SimpleMessageA { Data = "Hello" }))
+            {
+                MessageId = id,
+                ContentType = $"{typeof(SimpleMessageA).FullName}, {typeof(SimpleMessageA).Assembly.GetName().Name}"
+            };
+            configure(message);
+            await sender.SendMessageAsync(message, TestCancellationToken);
+
+            return await handled.Task.WaitAsync(TimeSpan.FromSeconds(30), TestCancellationToken);
+        }
+        finally
+        {
+            await CleanupMessageBusAsync(serviceBus);
         }
     }
 }

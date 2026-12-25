@@ -225,7 +225,7 @@ public class AzureServiceBusMessageBus : MessageBusBase<AzureServiceBusMessageBu
         }
     }
 
-    protected override string MessagingSystem => "servicebus";
+    protected override string MessagingSystem => "azure.servicebus";
 
     protected override async Task PublishImplAsync(string messageType, object message, MessageOptions options, CancellationToken cancellationToken)
     {
@@ -242,6 +242,8 @@ public class AzureServiceBusMessageBus : MessageBusBase<AzureServiceBusMessageBu
         {
             foreach (var property in options.Properties)
                 serviceBusMessage.ApplicationProperties[property.Key] = property.Value;
+
+            ServiceBusMessageHelper.SetDiagnosticId(serviceBusMessage.ApplicationProperties);
         }
 
         if (options.DeliveryDelay.HasValue && options.DeliveryDelay.Value > TimeSpan.Zero)

@@ -7,6 +7,7 @@ using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
 using Foundatio.AsyncEx;
 using Foundatio.AzureServiceBus.Queues;
+using Foundatio.AzureServiceBus.Utility;
 using Foundatio.Extensions;
 using Foundatio.Serializer;
 using Microsoft.Extensions.Logging;
@@ -453,7 +454,7 @@ public class AzureServiceBusQueue<T> : QueueBase<T, AzureServiceBusQueueOptions<
         throw new NotImplementedException();
     }
 
-    protected override string MessagingSystem => "servicebus";
+    protected override string MessagingSystem => "azure.servicebus";
 
     protected override async Task<string?> EnqueueImplAsync(T data, QueueEntryOptions options)
     {
@@ -489,6 +490,8 @@ public class AzureServiceBusQueue<T> : QueueBase<T, AzureServiceBusQueueOptions<
         {
             foreach (var property in options.Properties)
                 message.ApplicationProperties[property.Key] = property.Value;
+
+            ServiceBusMessageHelper.SetDiagnosticId(message.ApplicationProperties);
         }
 
         _logger.LogTrace("Enqueuing message to queue {QueueName}", _options.Name);

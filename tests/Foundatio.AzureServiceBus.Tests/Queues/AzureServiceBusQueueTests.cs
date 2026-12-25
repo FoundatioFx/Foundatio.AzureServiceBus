@@ -768,4 +768,75 @@ public class AzureServiceBusQueueTests : QueueTestBase
     {
         return base.AbandonAsync_WithTraceContext_RetryKeepsTraceContextAsync();
     }
+
+    [Fact]
+    public async Task EnqueueAsync_WithActiveActivity_WritesDiagnosticIdMatchingTraceParentAsync()
+    {
+        // Arrange
+        using var queue = GetQueue();
+        Assert.SkipWhen(queue is null, "Service Bus connection string is required.");
+
+        try
+        {
+            await queue.DeleteQueueAsync();
+            using var collector = new ActivityCollector();
+            using var producer = collector.ProducerSource.StartActivity("Producer");
+            Assert.NotNull(producer);
+
+            // Act
+            await queue.EnqueueAsync(new SimpleWorkItem { Data = "Hello" });
+
+            // Assert
+            var enqueue = await collector.WaitForStoppedAsync(a => a.OperationName == "Enqueue" && a.TraceId == producer.TraceId);
+            Assert.Equal("azure.servicebus", enqueue.GetTagItem("messaging.system.name"));
+            var entry = Assert.IsType<AzureServiceBusQueueEntry<SimpleWorkItem>>(await queue.DequeueAsync(TimeSpan.FromSeconds(5)));
+            string traceParent = Assert.IsType<string>(entry.UnderlyingMessage.ApplicationProperties["traceparent"]);
+            AssertTraceParent(traceParent, producer.TraceId);
+            Assert.Equal(traceParent, entry.UnderlyingMessage.ApplicationProperties["Diagnostic-Id"]);
+            await entry.CompleteAsync();
+        }
+        finally
+        {
+            await CleanupQueueAsync(queue);
+        }
+    }
+
+    [Fact]
+    public async Task AbandonAsync_WithDiagnosticIdOnlyAndRetryDelay_RetryKeepsTraceContextAsync()
+    {
+        // Arrange
+        using var queue = GetQueue(retryDelay: TimeSpan.FromMilliseconds(250));
+        Assert.SkipWhen(queue is null, "Service Bus connection string is required.");
+        var serviceBusQueue = Assert.IsType<AzureServiceBusQueue<SimpleWorkItem>>(queue);
+        string traceParent = $"00-{ActivityTraceId.CreateRandom()}-{ActivitySpanId.CreateRandom()}-01";
+
+        try
+        {
+            await queue.DeleteQueueAsync();
+            await using var sender = serviceBusQueue.Client.CreateSender(_queueName);
+            var message = new ServiceBusMessage(DefaultSerializer.Instance.SerializeToBytes(new SimpleWorkItem { Data = "Hello" }));
+            message.ApplicationProperties["Diagnostic-Id"] = traceParent;
+            await sender.SendMessageAsync(message, TestCancellationToken);
+
+            var original = Assert.IsType<AzureServiceBusQueueEntry<SimpleWorkItem>>(await queue.DequeueAsync(TimeSpan.FromSeconds(5)));
+            Assert.Equal(traceParent, original.Properties["traceparent"]);
+
+            // Act
+            await original.AbandonAsync();
+            var retry = Assert.IsType<AzureServiceBusQueueEntry<SimpleWorkItem>>(await queue.DequeueAsync(TimeSpan.FromSeconds(15)));
+
+            // Assert
+            Assert.NotEqual(original.UnderlyingMessage.SequenceNumber, retry.UnderlyingMessage.SequenceNumber);
+            Assert.Equal(2, retry.Attempts);
+            Assert.Equal(traceParent, retry.Properties["traceparent"]);
+            Assert.DoesNotContain(retry.Properties.Keys, k => k.StartsWith("Diagnostic-", StringComparison.OrdinalIgnoreCase));
+            Assert.Equal(traceParent, retry.UnderlyingMessage.ApplicationProperties["traceparent"]);
+            Assert.Equal(traceParent, retry.UnderlyingMessage.ApplicationProperties["Diagnostic-Id"]);
+            await retry.CompleteAsync();
+        }
+        finally
+        {
+            await CleanupQueueAsync(queue);
+        }
+    }
 }
