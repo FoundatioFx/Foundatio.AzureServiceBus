@@ -1,8 +1,12 @@
 using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using Azure.Messaging.ServiceBus;
 using Foundatio.Messaging;
+using Foundatio.Serializer;
 using Foundatio.Tests.Messaging;
 using Foundatio.Tests.Utility;
 using Microsoft.Extensions.Logging;
@@ -27,6 +31,8 @@ public class AzureServiceBusMessageBusTests : MessageBusTestBase
     }
 
     public AzureServiceBusMessageBusTests(ITestOutputHelper output) : base(output) { }
+
+    protected override string ExpectedMessagingSystem => "azure.servicebus";
 
     protected override IMessageBus? GetMessageBus(Func<SharedMessageBusOptions, SharedMessageBusOptions>? config = null)
     {
@@ -305,9 +311,21 @@ public class AzureServiceBusMessageBusTests : MessageBusTestBase
     }
 
     [Fact]
-    public override Task PublishAsync_WithDelayedMessageAndDisposeBeforeDelivery_DiscardsMessageAsync()
+    public override async Task PublishAsync_WithDelayedMessageAndDisposeBeforeDelivery_DiscardsMessageAsync()
     {
-        return base.PublishAsync_WithDelayedMessageAndDisposeBeforeDelivery_DiscardsMessageAsync();
+        await base.PublishAsync_WithDelayedMessageAndDisposeBeforeDelivery_DiscardsMessageAsync();
+
+        // Service Bus keeps the scheduled message in the broker, so on the emulator's shared subscription it would be
+        // delivered to a later test.
+        if (!_isEmulator)
+            return;
+
+        using var messageBus = GetMessageBus();
+        var serviceBus = Assert.IsType<AzureServiceBusMessageBus>(messageBus);
+        await using var receiver = serviceBus.Client.CreateReceiver("test-messages", "test-subscription",
+            new ServiceBusReceiverOptions { ReceiveMode = ServiceBusReceiveMode.ReceiveAndDelete });
+        var scheduled = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5), TestCancellationToken);
+        Assert.Contains("ShouldBeDiscarded", scheduled?.Body.ToString());
     }
 
     [Fact]
@@ -397,5 +415,255 @@ public class AzureServiceBusMessageBusTests : MessageBusTestBase
     public override Task SubscribeAsync_WithValidThenPoisonedMessage_DeliversOnlyValidMessageAsync()
     {
         return base.SubscribeAsync_WithValidThenPoisonedMessage_DeliversOnlyValidMessageAsync();
+    }
+
+    [Fact]
+    public override Task PublishAsync_WithActiveActivity_WritesTraceParentPropertyAsync()
+    {
+        return base.PublishAsync_WithActiveActivity_WritesTraceParentPropertyAsync();
+    }
+
+    [Fact]
+    public override Task PublishAsync_WithActiveActivity_SetsCorrelationIdToTraceParentAsync()
+    {
+        return base.PublishAsync_WithActiveActivity_SetsCorrelationIdToTraceParentAsync();
+    }
+
+    [Fact]
+    public override Task PublishAsync_WithCallerCorrelationId_PreservesCorrelationIdAndWritesTraceParentAsync()
+    {
+        return base.PublishAsync_WithCallerCorrelationId_PreservesCorrelationIdAndWritesTraceParentAsync();
+    }
+
+    [Fact]
+    public override Task PublishAsync_WithCallerTraceParent_DoesNotOverwriteAsync()
+    {
+        return base.PublishAsync_WithCallerTraceParent_DoesNotOverwriteAsync();
+    }
+
+    [Fact]
+    public override Task PublishAsync_WithListener_CreatesProducerActivityAsync()
+    {
+        return base.PublishAsync_WithListener_CreatesProducerActivityAsync();
+    }
+
+    [Fact]
+    public override Task SubscribeAsync_WithTraceParent_ContinuesProducerTraceAsync()
+    {
+        return base.SubscribeAsync_WithTraceParent_ContinuesProducerTraceAsync();
+    }
+
+    [Fact]
+    public override Task SubscribeAsync_WithTraceParent_PassesRemoteParentToSamplerAsync()
+    {
+        return base.SubscribeAsync_WithTraceParent_PassesRemoteParentToSamplerAsync();
+    }
+
+    [Fact]
+    public override Task SubscribeAsync_WithSampledOutFlag_StillContinuesTraceAsync()
+    {
+        return base.SubscribeAsync_WithSampledOutFlag_StillContinuesTraceAsync();
+    }
+
+    [Fact]
+    public override Task SubscribeAsync_WithTraceStateAndBaggage_RoundTripsBothAsync()
+    {
+        return base.SubscribeAsync_WithTraceStateAndBaggage_RoundTripsBothAsync();
+    }
+
+    [Fact]
+    public override Task SubscribeAsync_WithLegacyCorrelationIdOnly_ContinuesTraceAsync()
+    {
+        return base.SubscribeAsync_WithLegacyCorrelationIdOnly_ContinuesTraceAsync();
+    }
+
+    [Fact]
+    public override Task SubscribeAsync_WithLegacyTraceStateKey_RestoresTraceStateAsync()
+    {
+        return base.SubscribeAsync_WithLegacyTraceStateKey_RestoresTraceStateAsync();
+    }
+
+    [Fact]
+    public override Task SubscribeAsync_WithMixedCaseTraceParentKey_ContinuesTraceAsync()
+    {
+        return base.SubscribeAsync_WithMixedCaseTraceParentKey_ContinuesTraceAsync();
+    }
+
+    [Fact]
+    public override Task SubscribeAsync_WithInvalidTraceParent_StartsNewRootAsync()
+    {
+        return base.SubscribeAsync_WithInvalidTraceParent_StartsNewRootAsync();
+    }
+
+    [Fact]
+    public override Task SubscribeAsync_WithTraceContext_DoesNotTagTraceKeysAsync()
+    {
+        return base.SubscribeAsync_WithTraceContext_DoesNotTagTraceKeysAsync();
+    }
+
+    [Fact]
+    public override Task PublishAsync_WithReusedOptions_DoesNotChangeCallerOptionsAsync()
+    {
+        return base.PublishAsync_WithReusedOptions_DoesNotChangeCallerOptionsAsync();
+    }
+
+    [Fact]
+    public override Task SubscribeAsync_WithHierarchicalCorrelationId_ContinuesTraceAsync()
+    {
+        return base.SubscribeAsync_WithHierarchicalCorrelationId_ContinuesTraceAsync();
+    }
+
+    [Fact]
+    public async Task SubscribeAsync_WithDiagnosticIdOnly_ContinuesTraceAsync()
+    {
+        // Arrange
+        var (traceParent, traceId, spanId) = CreateTraceParent();
+
+        // Act
+        var result = await SendRawAndHandleAsync(message => message.ApplicationProperties["Diagnostic-Id"] = traceParent);
+
+        // Assert
+        Assert.NotNull(result.Activity);
+        Assert.Equal(traceId, result.Activity.TraceId);
+        Assert.Equal(spanId, result.Activity.ParentSpanId);
+        Assert.True(result.Activity.HasRemoteParent);
+        Assert.Equal(traceParent, result.Properties["traceparent"]);
+        Assert.DoesNotContain(result.Properties.Keys, k => k.StartsWith("Diagnostic-", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task SubscribeAsync_WithDiagnosticIdAndTraceParent_ContinuesTraceParentAsync()
+    {
+        // Arrange
+        var (traceParent, traceId, spanId) = CreateTraceParent();
+        var (diagnosticId, _, _) = CreateTraceParent();
+
+        // Act
+        var result = await SendRawAndHandleAsync(message =>
+        {
+            message.ApplicationProperties["Diagnostic-Id"] = diagnosticId;
+            message.ApplicationProperties["TraceParent"] = traceParent;
+        });
+
+        // Assert
+        Assert.NotNull(result.Activity);
+        Assert.Equal(traceId, result.Activity.TraceId);
+        Assert.Equal(spanId, result.Activity.ParentSpanId);
+        Assert.Equal(traceParent, Assert.Single(result.Properties, p => String.Equals(p.Key, "traceparent", StringComparison.OrdinalIgnoreCase)).Value);
+        Assert.DoesNotContain(result.Properties.Keys, k => k.StartsWith("Diagnostic-", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task PublishAsync_WithActiveActivity_WritesDiagnosticIdMatchingTraceParentAsync()
+    {
+        // Arrange
+        Assert.SkipUnless(_isEmulator, "Reads the emulator's fixed subscription with a raw receiver.");
+        using var messageBus = GetMessageBus();
+        var serviceBus = Assert.IsType<AzureServiceBusMessageBus>(messageBus);
+        string id = Guid.NewGuid().ToString("N");
+
+        try
+        {
+            using var collector = new ActivityCollector();
+            using var producer = collector.ProducerSource.StartActivity("Producer");
+            Assert.NotNull(producer);
+            await using var receiver = serviceBus.Client.CreateReceiver("test-messages", "test-subscription");
+
+            // Act
+            await serviceBus.PublishAsync(new SimpleMessageA { Data = "Hello" }, new MessageOptions { UniqueId = id }, TestCancellationToken);
+
+            // Assert
+            ServiceBusReceivedMessage? received = null;
+            while (received is null)
+            {
+                var message = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(10), TestCancellationToken);
+                Assert.NotNull(message);
+                await receiver.CompleteMessageAsync(message, TestCancellationToken);
+                if (String.Equals(message.MessageId, id, StringComparison.Ordinal))
+                    received = message;
+            }
+
+            string traceParent = Assert.IsType<string>(received.ApplicationProperties["traceparent"]);
+            AssertTraceParent(traceParent, producer.TraceId);
+            Assert.Equal(traceParent, received.ApplicationProperties["Diagnostic-Id"]);
+        }
+        finally
+        {
+            await CleanupMessageBusAsync(serviceBus);
+        }
+    }
+
+    [Fact]
+    public async Task PublishAsync_WithSdkActivitySourceEnabled_KeepsFoundatioTraceParentAsync()
+    {
+        // Arrange
+        using var messageBus = GetMessageBus();
+        Assert.SkipWhen(messageBus is null, "Service Bus connection string is required.");
+
+        try
+        {
+            var sdkActivities = new ConcurrentQueue<Activity>();
+            using var sdkListener = new ActivityListener
+            {
+                ShouldListenTo = source => source.Name == "Azure.Messaging.ServiceBus.ServiceBusSender",
+                Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+                ActivityStopped = sdkActivities.Enqueue
+            };
+            ActivitySource.AddActivityListener(sdkListener);
+            using var collector = new ActivityCollector();
+            using var producer = collector.ProducerSource.StartActivity("Producer");
+            Assert.NotNull(producer);
+
+            // Act
+            var handled = await PublishAndHandleAsync(messageBus);
+
+            // Assert
+            var publish = await collector.WaitForStoppedAsync(a => a.OperationName == "Publish" && a.TraceId == producer.TraceId);
+            Assert.Equal("azure.servicebus", publish.GetTagItem("messaging.system.name"));
+            var send = Assert.Single(sdkActivities, a => a.OperationName == "ServiceBusSender.Send" && a.TraceId == producer.TraceId);
+            Assert.Equal(publish.SpanId, send.ParentSpanId);
+            var traceParent = Assert.Single(handled.Properties, p => String.Equals(p.Key, "traceparent", StringComparison.OrdinalIgnoreCase));
+            var context = AssertTraceParent(traceParent.Value, producer.TraceId);
+            Assert.Equal(publish.SpanId, context.SpanId);
+            Assert.DoesNotContain(handled.Properties.Keys, k => k.StartsWith("Diagnostic-", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            await CleanupMessageBusAsync(messageBus);
+        }
+    }
+
+    private async Task<HandledMessage> SendRawAndHandleAsync(Action<ServiceBusMessage> configure)
+    {
+        using var messageBus = GetMessageBus();
+        Assert.SkipWhen(messageBus is null, "Service Bus connection string is required.");
+        var serviceBus = Assert.IsType<AzureServiceBusMessageBus>(messageBus);
+        string id = Guid.NewGuid().ToString("N");
+
+        try
+        {
+            using var collector = new ActivityCollector();
+            var handled = new TaskCompletionSource<HandledMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+            await serviceBus.SubscribeAsync<IMessage<SimpleMessageA>>(msg =>
+            {
+                if (String.Equals(msg.UniqueId, id, StringComparison.Ordinal))
+                    handled.TrySetResult(new HandledMessage(msg.CorrelationId, new Dictionary<string, string>(msg.Properties), Activity.Current));
+            }, TestCancellationToken);
+
+            await using var sender = serviceBus.Client.CreateSender("test-messages");
+            var message = new ServiceBusMessage(DefaultSerializer.Instance.SerializeToBytes(new SimpleMessageA { Data = "Hello" }))
+            {
+                MessageId = id,
+                ContentType = $"{typeof(SimpleMessageA).FullName}, {typeof(SimpleMessageA).Assembly.GetName().Name}"
+            };
+            configure(message);
+            await sender.SendMessageAsync(message, TestCancellationToken);
+
+            return await handled.Task.WaitAsync(TimeSpan.FromSeconds(30), TestCancellationToken);
+        }
+        finally
+        {
+            await CleanupMessageBusAsync(serviceBus);
+        }
     }
 }

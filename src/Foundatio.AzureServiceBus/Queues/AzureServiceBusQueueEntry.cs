@@ -29,6 +29,9 @@ public class AzureServiceBusQueueEntry<T> : QueueEntry<T> where T : class
                 Properties.Add(property.Key, valueString);
         }
 
+        if (ServiceBusMessageHelper.GetFallbackTraceParent(message.ApplicationProperties) is { } traceParent)
+            Properties[ServiceBusMessageHelper.TraceParentPropertyName] = traceParent;
+
         UnderlyingMessage = message;
         GroupId = String.IsNullOrEmpty(message.SessionId) ? null : message.SessionId;
     }
@@ -36,11 +39,16 @@ public class AzureServiceBusQueueEntry<T> : QueueEntry<T> where T : class
     internal ServiceBusMessage CreateRetryMessage(DateTimeOffset scheduledEnqueueTime, bool requiresDuplicateDetection)
     {
         var retry = new ServiceBusMessage(UnderlyingMessage) { ScheduledEnqueueTime = scheduledEnqueueTime };
+        if (ServiceBusMessageHelper.GetFallbackTraceParent(UnderlyingMessage.ApplicationProperties) is { } traceParent)
+            retry.ApplicationProperties[ServiceBusMessageHelper.TraceParentPropertyName] = traceParent;
+
         foreach (string key in UnderlyingMessage.ApplicationProperties.Keys)
         {
             if (ServiceBusMessageHelper.IsSdkDiagnosticProperty(key))
                 retry.ApplicationProperties.Remove(key);
         }
+
+        ServiceBusMessageHelper.SetDiagnosticId(retry.ApplicationProperties);
 
         retry.ApplicationProperties[AttemptsPropertyName] = Attempts;
         if (requiresDuplicateDetection)

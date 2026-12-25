@@ -148,6 +148,9 @@ public class AzureServiceBusMessageBus : MessageBusBase<AzureServiceBusMessageBu
                 message.Properties[property.Key] = value;
         }
 
+        if (ServiceBusMessageHelper.GetFallbackTraceParent(brokeredMessage.ApplicationProperties) is { } traceParent)
+            message.Properties[ServiceBusMessageHelper.TraceParentPropertyName] = traceParent;
+
         // In PeekLock mode a failure is not caught: the SDK abandons the message so it is redelivered, then dead-lettered
         // after MaxDeliveryCount, and ProcessErrorAsync logs the exception.
         try
@@ -222,6 +225,8 @@ public class AzureServiceBusMessageBus : MessageBusBase<AzureServiceBusMessageBu
         }
     }
 
+    protected override string MessagingSystem => "azure.servicebus";
+
     protected override async Task PublishImplAsync(string messageType, object message, MessageOptions options, CancellationToken cancellationToken)
     {
         var serviceBusMessage = new ServiceBusMessage(_serializer.SerializeToBytes(message))
@@ -237,6 +242,8 @@ public class AzureServiceBusMessageBus : MessageBusBase<AzureServiceBusMessageBu
         {
             foreach (var property in options.Properties)
                 serviceBusMessage.ApplicationProperties[property.Key] = property.Value;
+
+            ServiceBusMessageHelper.SetDiagnosticId(serviceBusMessage.ApplicationProperties);
         }
 
         if (options.DeliveryDelay.HasValue && options.DeliveryDelay.Value > TimeSpan.Zero)
