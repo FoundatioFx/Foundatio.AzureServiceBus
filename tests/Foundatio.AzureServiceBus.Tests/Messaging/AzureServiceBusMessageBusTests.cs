@@ -32,6 +32,8 @@ public class AzureServiceBusMessageBusTests : MessageBusTestBase
 
     public AzureServiceBusMessageBusTests(ITestOutputHelper output) : base(output) { }
 
+    protected override string ExpectedMessagingSystem => "azure.servicebus";
+
     protected override IMessageBus? GetMessageBus(Func<SharedMessageBusOptions, SharedMessageBusOptions>? config = null)
     {
         string? connectionString = Configuration.GetConnectionString("AzureServiceBusConnectionString");
@@ -410,9 +412,9 @@ public class AzureServiceBusMessageBusTests : MessageBusTestBase
     }
 
     [Fact]
-    public override Task PublishAsync_WithActiveActivity_SetsCorrelationIdToTraceIdAsync()
+    public override Task PublishAsync_WithActiveActivity_SetsCorrelationIdToTraceParentAsync()
     {
-        return base.PublishAsync_WithActiveActivity_SetsCorrelationIdToTraceIdAsync();
+        return base.PublishAsync_WithActiveActivity_SetsCorrelationIdToTraceParentAsync();
     }
 
     [Fact]
@@ -425,12 +427,6 @@ public class AzureServiceBusMessageBusTests : MessageBusTestBase
     public override Task PublishAsync_WithCallerTraceParent_DoesNotOverwriteAsync()
     {
         return base.PublishAsync_WithCallerTraceParent_DoesNotOverwriteAsync();
-    }
-
-    [Fact]
-    public override Task PublishAsync_WithoutActivity_WritesNoTraceContextAsync()
-    {
-        return base.PublishAsync_WithoutActivity_WritesNoTraceContextAsync();
     }
 
     [Fact]
@@ -494,9 +490,15 @@ public class AzureServiceBusMessageBusTests : MessageBusTestBase
     }
 
     [Fact]
-    public override Task SubscribeAsync_WithLinkOnlyMode_StartsNewTraceWithLinkAsync()
+    public override Task PublishAsync_WithReusedOptions_DoesNotChangeCallerOptionsAsync()
     {
-        return base.SubscribeAsync_WithLinkOnlyMode_StartsNewTraceWithLinkAsync();
+        return base.PublishAsync_WithReusedOptions_DoesNotChangeCallerOptionsAsync();
+    }
+
+    [Fact]
+    public override Task SubscribeAsync_WithHierarchicalCorrelationId_ContinuesTraceAsync()
+    {
+        return base.SubscribeAsync_WithHierarchicalCorrelationId_ContinuesTraceAsync();
     }
 
     [Fact]

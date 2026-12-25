@@ -41,6 +41,8 @@ public class AzureServiceBusSessionQueueTests : QueueTestBase
             _assertStats = false;
     }
 
+    protected override string ExpectedMessagingSystem => "azure.servicebus";
+
     protected override IQueue<SimpleWorkItem>? GetQueue(int retries = 1, TimeSpan? workItemTimeout = null, TimeSpan? retryDelay = null, int[]? retryMultipliers = null, int deadLetterMaxItems = 100, bool runQueueMaintenance = true, TimeProvider? timeProvider = null, ISerializer? serializer = null, Func<SimpleWorkItem, string?>? groupIdResolver = null)
     {
         string? connectionString = Configuration.GetConnectionString("AzureServiceBusConnectionString");
