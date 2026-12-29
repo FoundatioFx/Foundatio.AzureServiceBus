@@ -554,6 +554,27 @@ public class AzureServiceBusMessageBusTests : MessageBusTestBase
     }
 
     [Fact]
+    public async Task SubscribeAsync_WithDiagnosticIdAndInvalidTraceParent_StartsNewRootAsync()
+    {
+        // Arrange
+        var (diagnosticId, traceId, _) = CreateTraceParent();
+
+        // Act
+        var result = await SendRawAndHandleAsync(message =>
+        {
+            message.ApplicationProperties["Diagnostic-Id"] = diagnosticId;
+            message.ApplicationProperties["traceparent"] = "not-a-trace-parent";
+        });
+
+        // Assert
+        Assert.NotNull(result.Activity);
+        Assert.NotEqual(traceId, result.Activity.TraceId);
+        Assert.False(result.Activity.HasRemoteParent);
+        Assert.Equal("not-a-trace-parent", result.Properties["traceparent"]);
+        Assert.DoesNotContain(result.Properties.Keys, k => k.StartsWith("Diagnostic-", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
     public async Task PublishAsync_WithActiveActivity_WritesDiagnosticIdMatchingTraceParentAsync()
     {
         // Arrange
